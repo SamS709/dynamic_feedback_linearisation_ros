@@ -1,0 +1,358 @@
+\documentclass{article}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{xfrac}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    columns=fullflexible,
+    backgroundcolor=\color{gray!10},
+    frame=single,
+    framerule=0.4pt,
+    rulecolor=\color{gray!50}
+}
+
+\title{Explanation of the Unicycle Dynamic Feedback Linearization Controller: ROS (python) implementation}
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\section*{Overview}
+
+This document explains the \texttt{UnicycleDynamicFeedbackTurtleNode} controller, which implements 
+\textbf{Dynamic Feedback Linearization} for a unicycle-like robot (turtlesim). The controller is 
+based on the paper:
+\begin{quote}
+    \textit{``Stabilization of the Unicycle via Dynamic Feedback Linearization''} 
+    (De Luca, Oriolo, Vendittelli -- IFAC 2000)
+\end{quote}
+
+\section{Part I: Parameter Initialization and Validation}
+
+\subsection{Core Parameters Declaration}
+
+In the \texttt{\_\_init\_\_} method, the following ROS parameters are declared and retrieved:
+
+\begin{lstlisting}[language=Python]
+self.kp1 = float(self.get_parameter("kp1").value)
+self.kd1 = float(self.get_parameter("kd1").value)
+self.kp2 = float(self.get_parameter("kp2").value)
+self.kd2 = float(self.get_parameter("kd2").value)
+self._xi0_magnitude = abs(float(self.get_parameter("xi0_magnitude").value))
+\end{lstlisting}
+
+These represent:
+\begin{itemize}
+    \item \textbf{$k_{p1}, k_{d1}$}: Proportional and derivative gains for the $x$-direction control
+    \item \textbf{$k_{p2}, k_{d2}$}: Proportional and derivative gains for the $y$-direction control
+    \item \textbf{$|\xi_0|$}: The magnitude of the initial compensator state (sign set dynamically)
+\end{itemize}
+
+The controller state \texttt{self.xi} represents the internal \textbf{compensator state} $\xi$, 
+which is distinct from the robot's linear velocity.
+
+\subsection{Stability Conditions (Assumption A1)}
+
+The method \texttt{\_fix\_parameters()} enforces the stability conditions from equations (15--16) 
+of the paper:
+
+\subsubsection{Condition 1: Discriminant Positivity}
+
+\[
+k_{d1}^2 - 4 k_{p1} > 0 \quad \text{(15)}
+\]
+
+\begin{lstlisting}[language=Python]
+discriminant = self.kd1**2 - 4.0 * self.kp1
+
+if discriminant <= 0.0:
+    raise ValueError("Invalid gains: discriminant<=0")
+\end{lstlisting}
+
+This ensures that the characteristic polynomial associated with the $u_1$ equation has real eigenvalues.
+
+\subsubsection{Condition 2: Gain Equality and Dominance}
+
+\[
+k_{d1}^2 - 4 k_{p1} = k_{d2}^2 - 4 k_{p2} > 0 \quad \text{(15)}
+\]
+
+\begin{lstlisting}[language=Python]
+lhs15 = self.kd1**2 - 4.0 * self.kp1
+rhs15 = self.kd2**2 - 4.0 * self.kp2
+
+if abs(lhs15 - rhs15) > self._FLOAT_EQ_EPS:
+    return False
+\end{lstlisting}
+
+Instead of checking if \[k_{d1}^2 - 4 k_{p1} = k_{d2}^2 - 4 k_{p2}\]We ensure that \[k_{d1}^2 - 4 k_{p1} - (k_{d2}^2 - 4 k_{p2})<\epsilon\] With  $\epsilon$  small, for numerical reasons.
+
+\subsubsection{Condition 3: Dominance of $k_{d2}$}
+
+\[
+k_{d2} - k_{d1} > 2\sqrt{k_{d2}^2 - 4 k_{p2}} \quad \text{(16)}
+\]
+
+\begin{lstlisting}[language=Python]
+lhs16 = self.kd2 - self.kd1
+rhs16 = 2.0 * math.sqrt(max(rhs15, 0.0))
+
+if lhs16 <= rhs16:
+    return False
+\end{lstlisting}
+
+This condition is critical for stability and ensures that the controller can properly decouple 
+the two feedback channels.
+
+\subsection{Auto-Correction of Invalid Gains}
+
+If any condition is violated, the code automatically recomputes valid gains:
+
+\begin{lstlisting}[language=Python]
+if not self._check_params():
+    # Smallest kd2 satisfying eq. 16 with a small safety margin
+    self.kd2 = self.kd1 + 2.0 * math.sqrt(discriminant) + 0.1
+    # kp2 derived from eq. 15
+    self.kp2 = (self.kd2**2 - self.kd1**2 + 4.0 * self.kp1) / 4.0
+\end{lstlisting}
+
+\subsection{Initial Compensator State $\xi_0$ (Assumption A2)}
+
+The method \texttt{\_init\_xi()} initializes the compensator state based on the robot's 
+position relative to the goal. Assumption A2 provides a sign rule:
+
+\subsubsection{Sign Rule}
+
+\[
+\text{If } (x_0 - x_{\text{goal}}) \geq 0 \quad \Rightarrow \quad \xi_0 < 0 \quad \text{(backward motion)}
+\]
+
+\[
+\text{If } (x_0 - x_{\text{goal}}) < 0 \quad \Rightarrow \quad \xi_0 > 0 \quad \text{(forward motion)}
+\]
+
+\begin{lstlisting}[language=Python]
+ex = self.x - self.goal_x
+sign = -1.0 if ex >= 0.0 else 1.0
+xi_candidate = sign * self._xi0_magnitude
+\end{lstlisting}
+
+\subsubsection{Forbidden Initialization (Equation 17)}
+
+There exists a forbidden value of $\xi_0$ that must be avoided:
+
+\[
+\xi_0 \neq \frac{2(k_{p1} e_x \sin\theta_0 - k_{p2} e_y \cos\theta_0)}{k_{d2} - k_{d1}} \quad \text{(17)}
+\]
+
+where $e_x = x_0 - x_{\text{goal}}$ and $e_y = y_0 - y_{\text{goal}}$.
+
+\begin{lstlisting}[language=Python]
+dkd = self.kd2 - self.kd1
+if abs(dkd) > self._FLOAT_EQ_EPS:
+    xi_forbidden = (
+        2.0 * (self.kp1 * ex * math.sin(th) 
+               - self.kp2 * ey * math.cos(th)) / dkd
+    )
+    if abs(xi_candidate - xi_forbidden) < self._FORBIDDEN_INIT_EPS:
+        xi_candidate += sign * self._FORBIDDEN_INIT_EPS * 1.0
+\end{lstlisting}
+
+If the candidate value is too close to the forbidden value, it is adjusted to maintain a safe margin.
+
+\newpage
+\section{Part II: The Main Control Loop}
+
+The control loop runs at a fixed frequency (default: 30 Hz) in the \texttt{\_on\_timer()} callback.
+
+\subsection{Error Computation}
+
+The controller operates in a goal-centered reference frame. At each time step, the error is computed:
+
+\[
+e_x = x - x_{\text{goal}}, \quad e_y = y - y_{\text{goal}}
+\]
+
+\begin{lstlisting}[language=Python]
+ex = self.x - self.goal_x
+ey = self.y - self.goal_y
+\end{lstlisting}
+
+\subsection{Cartesian Velocity Estimates (Equations 9--10)}
+
+The compensator state $\xi$ represents the ``nominal'' linear velocity. The controller estimates 
+the robot's Cartesian velocities using the internal model:
+
+\[
+\dot{x} = \xi \cos\theta \quad \text{(9)}
+\]
+
+\[
+\dot{y} = \xi \sin\theta \quad \text{(10)}
+\]
+
+\begin{lstlisting}[language=Python]
+xdot = self.xi * math.cos(self.theta)
+ydot = self.xi * math.sin(self.theta)
+\end{lstlisting}
+
+Note: The controller does \textit{not} use odometry-based velocity measurements; instead, it 
+trusts its internal model $\xi$.
+
+\subsection{Feedback Control Laws (Equations 13--14)}
+
+The controller applies PD control for Set-point regulation in both the $x$ and $y$ directions:
+
+\[
+u_1 = -k_{p1} e_x - k_{d1} \dot{x} \quad \text{(13)}
+\]
+
+\[
+u_2 = -k_{p2} e_y - k_{d2} \dot{y} \quad \text{(14)}
+\]
+
+\begin{lstlisting}[language=Python]
+u1 = -self.kp1 * ex - self.kd1 * xdot
+u2 = -self.kp2 * ey - self.kd2 * ydot
+\end{lstlisting}
+
+These auxiliary control inputs $u_1$ and $u_2$ drive the position errors toward zero.
+
+\subsection{Compensator Dynamics Update (Equation 4)}
+
+The core of dynamic feedback linearization is the update of the compensator state $\xi$:
+
+\[
+\dot{\xi} = u_1 \cos\theta + u_2 \sin\theta \qquad (4)
+\]
+
+Using Euler integration with time step $\Delta t$:
+
+\[
+\xi_{k+1} = \xi_k + \dot{\xi}_k \, \Delta t
+\]
+
+\begin{lstlisting}[language=Python]
+xi_dot = u1 * math.cos(self.theta) + u2 * math.sin(self.theta)
+self.xi += xi_dot * self.dt
+\end{lstlisting}
+
+This equation is the \textit{dynamic compensator} that transforms the nonlinear unicycle 
+dynamics into a linear, decoupled double-integrator system.
+
+\subsection{Singularity Handling}
+
+When $\xi \to 0$, the expression for angular velocity (eq. 6) becomes singular. The paper 
+recommends resetting $\xi$ to a small, non-zero value:
+\[
+|\xi| < \xi_{\text{thresh}} \quad \Rightarrow \quad \xi \gets \text{sign}(\xi) \times \_\text{XI\_SINGULARITY\_THRESH}
+\]
+
+\begin{lstlisting}[language=Python]
+if abs(self.xi) < self._XI_SINGULARITY_THRESH:
+    sign_before = math.copysign(1.0, self.xi) if self.xi != 0.0 else -1.0
+    self.xi = sign_before * self._XI_RESET_BUMP
+\end{lstlisting}
+
+This maintains a ``rolling'' motion and allows the controller to recover.
+
+\subsection{Sign Preservation and Recovery}
+
+The paper recommendation was not sufficient: sometimes $\xi$ was still changing sign due to discretization: it jumped from $\xi_t > \xi_{\text{thresh}}$ to $\xi_{\text{t+1}} < 0$ 
+To ensure that $\xi$ doesn't change sign, we do the following:
+
+\begin{lstlisting}[language=Python]
+xi_sign = -1.0 if (self.x - self.goal_x) >= 0.0 else 1.0
+if math.copysign(1.0, self.xi) != xi_sign:
+    self.xi = xi_sign * self._XI_RESET_BUMP
+\end{lstlisting}
+
+
+\subsection{Velocity Command Computation (Equations 5--6)}
+
+Finally, the unicycle control commands are computed from the auxiliary inputs:
+
+\[
+v = \xi \quad \text{(5)}
+\]
+
+\[
+\omega = \frac{-u_1 \sin\theta + u_2 \cos\theta}{\xi} \quad \text{(6)}
+\]
+
+\begin{lstlisting}[language=Python]
+v_cmd = self.xi
+omega_cmd = (-u1 * math.sin(self.theta) 
+             + u2 * math.cos(self.theta)) / self.xi
+\end{lstlisting}
+
+\subsection{Saturation and Goal-Stop}
+
+Before publishing, the velocity commands are saturated to respect hardware limits (just like in the paper):
+
+\begin{lstlisting}[language=Python]
+if abs(v_cmd) > self.v_max:
+    v_cmd = math.copysign(self.v_max, v_cmd)
+    self.xi = v_cmd
+    
+if abs(omega_cmd) > self.omega_max:
+    omega_cmd = math.copysign(self.omega_max, omega_cmd)
+\end{lstlisting}
+
+When the robot reaches the goal (distance $\leq$ \texttt{goal\_stop\_radius}), both commands 
+are zeroed:
+
+\begin{lstlisting}[language=Python]
+dist = math.hypot(self.x - self.goal_x, self.y - self.goal_y)
+if dist <= self.goal_stop_radius:
+    v_cmd = 0.0
+    omega_cmd = 0.0
+\end{lstlisting}
+
+\subsection{Publication}
+
+The final velocity commands are published as a ROS \texttt{Twist} message:
+
+\begin{lstlisting}[language=Python]
+msg = Twist()
+msg.linear.x = float(v_cmd)
+msg.angular.z = float(omega_cmd)
+self.cmd_pub.publish(msg)
+\end{lstlisting}
+
+\newpage
+\section{Summary of Control Flow}
+
+\begin{enumerate}
+    \item \textbf{Initialization}: Load and validate gains, ensuring Assumption A1 is satisfied.
+    \item \textbf{First Pose}: Set the sign of $\xi_0$ according to Assumption A2, avoiding the forbidden value.
+    \item \textbf{Each Time Step}:
+    \begin{enumerate}
+        \item Receive robot pose $(x, y, \theta)$.
+        \item Compute errors $e_x$, $e_y$ in goal-centered frame.
+        \item Estimate Cartesian velocities $\dot{x}$, $\dot{y}$ from $\xi$.
+        \item Compute auxiliary inputs $u_1$, $u_2$ via PD control.
+        \item Update compensator state $\xi$ using equation (4).
+        \item Handle singularities and maintain sign consistency.
+        \item Compute unicycle commands $v$, $\omega$ from equations (5) and (6).
+        \item Saturate and publish commands.
+    \end{enumerate}
+\end{enumerate}
+
+\section*{Key Insight}
+
+The \textbf{dynamic compensator} $\xi$ is the central innovation. By coupling it with the PD 
+control laws, the nonlinear unicycle dynamics are transformed into a stable, linear system. 
+The peculiar sign rules and forbidden initialization arise because the unicycle cannot move 
+in any direction; it must move along its heading. The compensator state intelligently switches 
+between forward and backward modes to reach any goal in the plane.
+
+\end{document}
