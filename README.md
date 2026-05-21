@@ -16,7 +16,7 @@ The node is designed for use with `turtlesim`, but can be easily adapted to any 
 Clone this package into the `src/` directory of your ROS2 workspace (e.g., `~/<ros2_ws>/src`):
 
 ```bash
-cd ~/<ros2_ws>/src
+cd <ros2_ws>/src
 # Clone the repository (replace <repo-url> with the actual URL)
 git clone https://github.com/SamS709/dynamic_feedback_linearisation_ros.git
 ```
@@ -24,14 +24,14 @@ git clone https://github.com/SamS709/dynamic_feedback_linearisation_ros.git
 Install dependencies (if needed):
 
 ```bash
-cd ~/<ros2_ws>
+cd ..
 rosdep install --from-paths src --ignore-src -r -y
 ```
 
 Build the workspace:
 
 ```bash
-colcon build --packages-select dynamic_feedback_linearisation_ros
+colcon build --packages-select turtle_node
 ```
 
 Source the workspace before running the node:
@@ -40,7 +40,7 @@ Source the workspace before running the node:
 source install/setup.bash
 ```
 
-Replace `~/<ros2_ws>` with your actual workspace path if different.
+Replace `<ros2_ws>` with your actual workspace path if different.
 
 
 ## Run
