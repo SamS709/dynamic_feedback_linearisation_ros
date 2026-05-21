@@ -10,10 +10,14 @@ The node is designed for use with `turtlesim`, but can be easily adapted to any 
 - **Input:** Robot pose (odometry)
 - **Output:** Velocity commands (Twist)
 
+<p align="center">
+  <img src="turtle_sim_example.gif" width="200" height="200" alt="Turtlesim Example"/>
+</p>
+
 
 ## Installation
 
-Clone this package into the `src/` directory of your ROS2 workspace (e.g., `~/<ros2_ws>/src`):
+Clone this package into the `src/` directory of your ROS2 workspace (e.g., `/<ros2_ws>/src`):
 
 ```bash
 cd <ros2_ws>/src
@@ -57,6 +61,6 @@ ros2 run turtle_node unicycle_controller_node --ros-args -p goal_x:=3.0 -p goal_
 
 ## Documentation
 
-See the documentation for the implementation in the unicycle_controller_explenation.pdf file.
+See the documentation for the implementation in the **unicycle_controller_explenation.pdf** file.
 
-The Powerpoint presentation is the presentation.pdf file.
+The Powerpoint presentation is the **presentation.pdf** file.
